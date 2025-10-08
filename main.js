@@ -5,6 +5,7 @@
 // Supported modes:
 //   pagination  - standard limit/offset loop (Approvals style)
 //   multiFetch  - fetch a list, then fetch details per item (Approval Templates)
+//   simple      - single request that returns all data (no pagination)
 // Anything truly unique can be implemented with a custom execute override.
 
 const report = metadata.report; // Name selected in UI
@@ -97,7 +98,7 @@ const reportsConfig = {
 	// ========================= Approvals (Cursor Pagination) =========================
 	Approvals: {
 		mode: 'cursorPagination',
-		// buildRequest receives { cursor, page } and should return GraphQL body
+		// buildRequest receives { cursor } and returns GraphQL body
 		buildRequest: ({ cursor }) => ({
 			operationName: 'searchApprovalRequests',
 			variables: {
@@ -208,7 +209,65 @@ const reportsConfig = {
 			return rows;
 		}
 	},
-
+	// ========================= Approval Actions (Cursor Pagination) =========================
+	'Approval Actions': {
+		mode: 'cursorPagination',
+		// buildRequest receives { cursor } and returns GraphQL body
+		buildRequest: ({ cursor }) => ({
+			operationName: 'actionConnection',
+			variables: {
+				after: cursor || null
+			},
+			query: `query actionConnection($after: ID) {
+				actionConnection(
+					after: $after
+				) {
+					edges {
+						cursor
+						node {
+							id
+							lastViewed
+							viewed
+							title
+							templateTitle
+							action
+							time
+							buzzChannelId
+							buzzMessageId
+							actor {
+								type
+								id
+								displayName
+								isDeleted
+							}
+						}
+					}
+					pageInfo {
+						hasNextPage
+						hasPreviousPage
+						startCursor
+						endCursor
+					}
+				}
+			}`
+		}),
+		// Path to edges array
+		edgesPath: 'data.actionConnection.edges',
+		pageInfoPath: 'data.actionConnection.pageInfo',
+		// Map edges -> row objects output. Flatten node for dataset rows.
+		transformEdges: (edges) => {
+			const rows = [];
+			for (let i = 0; i < edges.length; i++) {
+				const e = edges[i];
+				if (!e || !e.node) continue;
+				// Spread fields; retain cursor for lineage if desired
+				const row = e.node;
+				row._edgeCursor = e.cursor; // optional metadata column
+				rows.push(row);
+			}
+			return rows;
+		}
+	},
 	// ========================= Approval Templates (List + Detail) =========================
 	'Approval Templates': {
 		mode: 'multiFetch',
@@ -291,113 +350,178 @@ const reportsConfig = {
 			idField: 'id'
 		}
 	},
-	// ========================= Certified Content (Cursor Pagination) =========================
-	'Certified Content': {
+	// ========================= Certification Templates for Cards (Simple) =========================
+	'Certification Templates for Cards': {
+		mode: 'simple',
+		// buildRequest returns GraphQL body for single request
+		buildRequest: () => ({
+			operationName: 'getCertifiedTemplates',
+			variables: {
+				type: 'CC:CARD',
+				includeUnpublished: true
+			},
+			query: `query getCertifiedTemplates($type: String, $includeUnpublished: Boolean) {
+			  templates(type: $type, includeUnpublished: $includeUnpublished) {
+			    type
+			    id
+			    title
+			    description
+					instructions
+			    isPublic
+			    isPublished
+			    owner {
+			      id
+			      displayName
+			      isDeleted
+			    }
+					approverCount
+			    useCount
+			  }
+			}`
+		}),
+		// Path to the data array
+		dataPath: 'data.templates'
+	},
+	// ========================= Certification Templates for DataSets (Simple) =========================
+	'Certification Templates for DataSets': {
+		mode: 'simple',
+		// buildRequest returns GraphQL body for single request
+		buildRequest: () => ({
+			operationName: 'getCertifiedTemplates',
+			variables: {
+				type: 'CC:DSET',
+				includeUnpublished: true
+			},
+			query: `query getCertifiedTemplates($type: String, $includeUnpublished: Boolean) {
+			  templates(type: $type, includeUnpublished: $includeUnpublished) {
+			    type
+			    id
+			    title
+			    description
+					instructions
+			    isPublic
+			    isPublished
+			    owner {
+			      id
+			      displayName
+			      isDeleted
+			    }
+					approverCount
+			    useCount
+			  }
+			}`
+		}),
+		// Path to the data array
+		dataPath: 'data.templates'
+	},
+	// ========================= Certified Cards (Cursor Pagination) =========================
+	'Certified Cards': {
 		mode: 'cursorPagination',
-		// buildRequest receives { cursor, page } and should return GraphQL body
+		// buildRequest receives { cursor } and should returns GraphQL body
 		buildRequest: ({ cursor }) => ({
 			operationName: 'getCertifiedEntities',
 			variables: {
-				type: null, //CC:CARD or CC:DSET
-				first: 100,
+				type: 'CC:CARD',
 				after: cursor || null,
 				searchTerm: '',
 				stateFilter: null //null, PENDING, EXPIRED, CERTIFIED, or REQUESTED
 			},
-			query: `query getCertifiedEntities(
-					$type: String!
-					$first: Int
-					$after: ID
-					$searchTerm: String
-					$stateFilter: CertifyState
+			query: `query getCertifiedEntities($type: String!, $after: ID, $searchTerm: String, $stateFilter: CertifyState) {
+				certifyEntitiesConnection(
+					type: $type
+					after: $after
+					searchTerm: $searchTerm
+					stateFilter: $stateFilter
 				) {
-					certifyEntitiesConnection(
-						type: $type
-						first: $first
-						after: $after
-						searchTerm: $searchTerm
-						stateFilter: $stateFilter
-					) {
-						edges {
-							cursor
-							node {
-								id
-								title
-								entityType
-								description
-								processType
-								previousActor {
-									id
-									type
-									displayName
-									... on User {
-										title
-										avatarKey
-										isCurrentUser
-									}
-									... on Group {
-										currentUserIsMember
-										userCount
-										isDeleted
-									}
-								}
-								ownerEx {
-									id
-									type
-									displayName
-									... on User {
-										title
-										avatarKey
-										isCurrentUser
-									}
-									... on Group {
-										currentUserIsMember
-										userCount
-										isDeleted
-									}
-								}
-								owners {
-									id
-									type
-									displayName
-									... on User {
-										title
-										avatarKey
-										isCurrentUser
-									}
-									... on Group {
-										currentUserIsMember
-										userCount
-										isDeleted
-									}
-								}
-								lastUpdated
-								views
-								dateCertified
-								certifyState
-								certifyApprovalId
-								provider
-							}
-						}
-						pageInfo {
-							hasNextPage
-							endCursor
-							startCursor
+					edges {
+						cursor
+						node {
+							id
+							title
+							entityType
+							description
+							processType
+							dateCertified
+							certifyState
+							certifyApprovalId
 						}
 					}
-				}`
+					pageInfo {
+						hasNextPage
+						endCursor
+						startCursor
+					}
+				}
+			}`
 		}),
 		// Path to edges array
 		edgesPath: 'data.certifyEntitiesConnection.edges',
 		pageInfoPath: 'data.certifyEntitiesConnection.pageInfo',
-		// Map edges -> row objects output. Flatten approval node for dataset rows.
+		// Map edges -> row objects output. Flatten node for dataset rows.
 		transformEdges: (edges) => {
 			const rows = [];
 			for (let i = 0; i < edges.length; i++) {
 				const e = edges[i];
-				if (!e || !e.node || !e.node.approval) continue;
-				// Spread approval fields; retain cursor for lineage if desired
-				const row = e.node.approval;
+				if (!e || !e.node) continue;
+				// Spread fields; retain cursor for lineage if desired
+				const row = e.node;
+				row._edgeCursor = e.cursor; // optional metadata column
+				rows.push(row);
+			}
+			return rows;
+		}
+	},
+	// ========================= Certified DataSets (Cursor Pagination) =========================
+	'Certified DataSets': {
+		mode: 'cursorPagination',
+		// buildRequest receives { cursor } and should returns GraphQL body
+		buildRequest: ({ cursor }) => ({
+			operationName: 'getCertifiedEntities',
+			variables: {
+				type: 'CC:DSET',
+				after: cursor || null,
+				searchTerm: '',
+				stateFilter: null //null, PENDING, EXPIRED, CERTIFIED, or REQUESTED
+			},
+			query: `query getCertifiedEntities($type: String!, $after: ID, $searchTerm: String, $stateFilter: CertifyState) {
+				certifyEntitiesConnection(
+					type: $type
+					after: $after
+					searchTerm: $searchTerm
+					stateFilter: $stateFilter
+				) {
+					edges {
+						cursor
+						node {
+							id
+							title
+							entityType
+							description
+							processType
+							dateCertified
+							certifyState
+							certifyApprovalId
+						}
+					}
+					pageInfo {
+						hasNextPage
+						endCursor
+						startCursor
+					}
+				}
+			}`
+		}),
+		// Path to edges array
+		edgesPath: 'data.certifyEntitiesConnection.edges',
+		pageInfoPath: 'data.certifyEntitiesConnection.pageInfo',
+		// Map edges -> row objects output. Flatten node for dataset rows.
+		transformEdges: (edges) => {
+			const rows = [];
+			for (let i = 0; i < edges.length; i++) {
+				const e = edges[i];
+				if (!e || !e.node) continue;
+				// Spread fields; retain cursor for lineage if desired
+				const row = e.node;
 				row._edgeCursor = e.cursor; // optional metadata column
 				rows.push(row);
 			}
@@ -482,6 +606,37 @@ function executeMultiFetch(cfg) {
 	}
 }
 
+function executeSimple(cfg) {
+	// Single request to fetch all data
+	const body = cfg.buildRequest();
+	const resp = safePost(body);
+	if (resp.error) {
+		DOMO.log('Simple request failed: ' + resp.error);
+		datagrid.error(resp.status || 500, resp.error);
+		return;
+	}
+	const items = getPath(resp.json, cfg.dataPath) || [];
+	if (!Array.isArray(items)) {
+		DOMO.log(
+			'Expected array at path ' + cfg.dataPath + ' but got: ' + typeof items
+		);
+		return;
+	}
+	if (items.length === 0) {
+		DOMO.log('No items returned for simple fetch at path: ' + cfg.dataPath);
+		return; // Not an error, just empty
+	}
+	let rows = items;
+	if (cfg.transformItems) {
+		try {
+			rows = cfg.transformItems(items, { json: resp.json });
+		} catch (e) {
+			DOMO.log('transformItems error: ' + e);
+		}
+	}
+	outputRows(rows);
+}
+
 function executeCursorPagination(cfg) {
 	let cursor = null;
 	let page = 0;
@@ -531,6 +686,9 @@ function executeReport(name) {
 				break;
 			case 'multiFetch':
 				executeMultiFetch(cfg);
+				break;
+			case 'simple':
+				executeSimple(cfg);
 				break;
 			default:
 				datagrid.error(500, 'Unsupported mode for report: ' + name);
