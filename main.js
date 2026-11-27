@@ -106,7 +106,7 @@ const reportsConfig = {
 					active: null,
 					submitterId: null,
 					approverId: null,
-					templateId: null,
+					templateIds: null,
 					title: null,
 					lastModifiedBefore: null
 				},
