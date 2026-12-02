@@ -18,6 +18,68 @@ const url = baseUrl + '/synapse/approval/graphql';
 httprequest.addHeader('X-DOMO-Developer-Token', accessToken);
 httprequest.addHeader('Content-Type', 'application/json');
 
+const EXCLUDE_TEMPLATES_PARAM = 'Exclude Approval Templates';
+
+const TEMPLATE_LEAF_ID_PATTERN = /\[([^\[\]]+)\]\s*$/;
+
+function readExcludedTemplateIds() {
+	const params = metadata.parameters || {};
+	let selected = params[EXCLUDE_TEMPLATES_PARAM];
+	if (typeof selected === 'string') {
+		try {
+			selected = JSON.parse(selected);
+		} catch (e) {
+			selected = selected ? [selected] : [];
+		}
+	}
+	const lookup = {};
+	let count = 0;
+	if (Array.isArray(selected)) {
+		for (let i = 0; i < selected.length; i++) {
+			const match = TEMPLATE_LEAF_ID_PATTERN.exec(String(selected[i] || ''));
+			if (!match) {
+				DOMO.log('Ignoring template selection without an ID: ' + selected[i]);
+				continue;
+			}
+			lookup[match[1].trim()] = true;
+			count++;
+		}
+	}
+	return { lookup, count };
+}
+
+const excludedTemplates = readExcludedTemplateIds();
+
+function isExcludedTemplate(templateId) {
+	return !!templateId && excludedTemplates.lookup[templateId] === true;
+}
+
+function lookupApprovalTemplateIds(approvalIds) {
+	const result = {};
+	if (approvalIds.length === 0) return result;
+	const fields = approvalIds
+		.map((id, i) => `a${i}: approval(id: ${JSON.stringify(id)}) { templateID }`)
+		.join('\n');
+	const resp = safePost({
+		operationName: 'approvalTemplateIds',
+		query: `query approvalTemplateIds {\n${fields}\n}`
+	});
+	const data = resp.json && resp.json.data;
+	if (data) {
+		approvalIds.forEach((id, i) => {
+			if (data['a' + i]) result[id] = data['a' + i].templateID;
+		});
+		return result;
+	}
+	// One missing approval nulls the whole batch, so retry individually to isolate it.
+	if (approvalIds.length === 1) {
+		DOMO.log('Template lookup failed for approval ' + approvalIds[0] + ': ' + resp.error);
+		return result;
+	}
+	approvalIds.forEach((id) => Object.assign(result, lookupApprovalTemplateIds([id])));
+	return result;
+}
+
 // ------------------------------
 // Utility helpers
 // ------------------------------
@@ -82,6 +144,7 @@ function arraysToStrings(obj) {
 function outputRows(rows) {
 	if (!rows) return;
 	const arr = Array.isArray(rows) ? rows : [rows];
+	if (arr.length === 0) return;
 	const transformed = arraysToStrings(arr);
 	datagrid.magicParseJSON(JSON.stringify(transformed));
 }
@@ -203,6 +266,7 @@ const reportsConfig = {
 				if (!e || !e.node || !e.node.approval) continue;
 				// Spread approval fields; retain cursor for lineage if desired
 				const row = e.node.approval;
+				if (isExcludedTemplate(row.templateID)) continue;
 				row._edgeCursor = e.cursor; // optional metadata column
 				rows.push(row);
 			}
@@ -256,10 +320,18 @@ const reportsConfig = {
 		pageInfoPath: 'data.actionConnection.pageInfo',
 		// Map edges -> row objects output. Flatten node for dataset rows.
 		transformEdges: (edges) => {
+			// Action nodes have no template ID, but node.id is the approval ID.
+			const templateIdByApproval =
+				excludedTemplates.count > 0
+					? lookupApprovalTemplateIds(
+							edges.filter((e) => e && e.node).map((e) => e.node.id)
+						)
+					: {};
 			const rows = [];
 			for (let i = 0; i < edges.length; i++) {
 				const e = edges[i];
 				if (!e || !e.node) continue;
+				if (isExcludedTemplate(templateIdByApproval[e.node.id])) continue;
 				// Spread fields; retain cursor for lineage if desired
 				const row = e.node;
 				row._edgeCursor = e.cursor; // optional metadata column
@@ -277,10 +349,12 @@ const reportsConfig = {
 				query: `query listTemplates {
 					templates {
 						id
+						title
 					}
 				}`
 			}),
-			listPath: 'data.templates'
+			listPath: 'data.templates',
+			skip: (template) => isExcludedTemplate(template.id)
 		},
 		detail: {
 			buildRequest: (template) => ({
@@ -589,6 +663,7 @@ function executeMultiFetch(cfg) {
 			DOMO.log('Skipping item missing idField ' + idField + ' at index ' + i);
 			continue;
 		}
+		if (cfg.list.skip && cfg.list.skip(item)) continue;
 		const detailBody = cfg.detail.buildRequest(item);
 		const detailResp = safePost(detailBody);
 		if (detailResp.error) {
